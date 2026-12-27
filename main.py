@@ -1,6 +1,8 @@
 import asyncio
 import os
-from datetime import timedelta
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -8,70 +10,345 @@ from dotenv import load_dotenv
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
-intents = discord.Intents.default()
-bot = commands.Bot(command_prefix="!", intents=intents)
+DB_PATH = os.getenv("DATABASE_PATH", "voltix.sqlite3")
+AI_KEY = (os.getenv("GROQ_API_KEY") or os.getenv("AI_API_KEY") or "").strip()
+AI_BASE = os.getenv("AI_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+AI_MODEL = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
+bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+
+
+def db(sql, params=(), fetch=False):
+    with sqlite3.connect(DB_PATH) as con:
+        con.row_factory = sqlite3.Row
+        cur = con.execute(sql, params)
+        rows = cur.fetchall() if fetch else None
+        con.commit()
+        return [dict(r) for r in rows] if rows is not None else cur.lastrowid
+
+
+def init_db():
+    statements = [
+        "CREATE TABLE IF NOT EXISTS roster(guild INTEGER,user INTEGER,game TEXT,role TEXT,PRIMARY KEY(guild,user))",
+        "CREATE TABLE IF NOT EXISTS profiles(guild INTEGER,user INTEGER,game TEXT DEFAULT '',bio TEXT DEFAULT '',PRIMARY KEY(guild,user))",
+        "CREATE TABLE IF NOT EXISTS stats(guild INTEGER,user INTEGER,xp INTEGER DEFAULT 0,coins INTEGER DEFAULT 100,wins INTEGER DEFAULT 0,losses INTEGER DEFAULT 0,PRIMARY KEY(guild,user))",
+        "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,guild INTEGER,title TEXT,when_text TEXT,opponent TEXT,kind TEXT)",
+        "CREATE TABLE IF NOT EXISTS results(id INTEGER PRIMARY KEY,guild INTEGER,event TEXT,score TEXT,outcome TEXT,created TEXT)",
+        "CREATE TABLE IF NOT EXISTS suggestions(id INTEGER PRIMARY KEY,guild INTEGER,user INTEGER,idea TEXT)",
+        "CREATE TABLE IF NOT EXISTS tournaments(id INTEGER PRIMARY KEY,guild INTEGER,name TEXT,game TEXT,date_text TEXT,details TEXT)",
+        "CREATE TABLE IF NOT EXISTS recruitment(id INTEGER PRIMARY KEY,guild INTEGER,user INTEGER,game TEXT,role TEXT,rank TEXT,details TEXT)",
+        "CREATE TABLE IF NOT EXISTS achievements(guild INTEGER,user INTEGER,code TEXT,PRIMARY KEY(guild,user,code))",
+        "CREATE TABLE IF NOT EXISTS scrims(id INTEGER PRIMARY KEY,guild INTEGER,host INTEGER,game TEXT,when_text TEXT,slots INTEGER,notes TEXT)",
+        "CREATE TABLE IF NOT EXISTS predictions(id INTEGER PRIMARY KEY,guild INTEGER,user INTEGER,match_text TEXT,pick TEXT)",
+        "CREATE TABLE IF NOT EXISTS highlights(id INTEGER PRIMARY KEY,guild INTEGER,user INTEGER,title TEXT,url TEXT)",
+        "CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY,guild INTEGER,message TEXT,when_text TEXT)"
+    ]
+    for sql in statements:
+        db(sql)
+
+
+def gid(interaction):
+    return interaction.guild_id or 0
+
+
+def ensure_stats(guild, user):
+    db("INSERT OR IGNORE INTO stats(guild,user) VALUES(?,?)", (guild, user))
+
+
+async def ask_ai(prompt, context="Voltix esports assistant"):
+    if not AI_KEY:
+        return "Voltix AI is not configured. Add GROQ_API_KEY privately to your .env file."
+    import httpx
+    payload = {"model": AI_MODEL, "messages": [
+        {"role": "system", "content": "You are Voltix AI, an esports and gaming assistant. Be concise, safe, and honest. Never invent live data. " + context},
+        {"role": "user", "content": prompt}
+    ]}
+    async with httpx.AsyncClient(timeout=45) as client:
+        response = await client.post(AI_BASE + "/chat/completions",
+            headers={"Authorization": "Bearer " + AI_KEY}, json=payload)
+        if response.is_error:
+            return f"Groq returned HTTP {response.status_code}. Check the key and model settings."
+        return response.json()["choices"][0]["message"]["content"].strip()
+
 
 @bot.event
 async def on_ready():
+    init_db()
     synced = await bot.tree.sync()
-    print(f"Voltix Bot online as {bot.user}; synced {len(synced)} commands.")
+    print(f"Voltix online as {bot.user}; synced {len(synced)} slash commands.")
 
-@bot.tree.command(name="ai", description="Ask Voltix AI a gaming or esports question")
-@app_commands.describe(prompt="What do you want to ask?")
+
+@bot.tree.command(name="ai", description="Ask Voltix AI an esports or gaming question")
 async def ai(interaction: discord.Interaction, prompt: str):
     await interaction.response.defer(thinking=True)
-    try:
-        from api import ask_ai
-        answer = await ask_ai(prompt, f"Discord server: {interaction.guild.name if interaction.guild else 'DM'}")
-        await interaction.followup.send(answer[:1900])
-    except Exception:
-        await interaction.followup.send("Voltix AI is unavailable. Check that the AI provider key and settings are configured.")
+    await interaction.followup.send((await ask_ai(prompt))[:1900])
 
-@bot.tree.command(name="roster", description="View the Voltix esports roster")
-async def roster(interaction: discord.Interaction):
-    embed = discord.Embed(title="⚡ Voltix Esports Roster", description="The roster has not been published yet.", color=0x965CFF)
-    await interaction.response.send_message(embed=embed)
 
-@bot.tree.command(name="schedule", description="Publish an upcoming match or event")
+@bot.tree.command(name="roster", description="View the roster or add a player")
+@app_commands.choices(action=[app_commands.Choice(name="View", value="view"), app_commands.Choice(name="Join roster", value="join")])
+async def roster(interaction: discord.Interaction, action: app_commands.Choice[str], game: str = "General", role: str = "Player"):
+    if action.value == "join":
+        db("INSERT OR REPLACE INTO roster(guild,user,game,role) VALUES(?,?,?,?)", (gid(interaction), interaction.user.id, game[:60], role[:60]))
+        return await interaction.response.send_message(f"⚡ {interaction.user.mention} joined the {game} roster as {role}.")
+    rows = db("SELECT user,game,role FROM roster WHERE guild=? ORDER BY game,role", (gid(interaction),), True)
+    await interaction.response.send_message("⚡ **Voltix Roster**\n" + ("\n".join(f"<@{r['user']}> · {r['game']} · {r['role']}" for r in rows[:30]) if rows else "Roster is empty. Use /roster and choose Join roster."))
+
+
+@bot.tree.command(name="player", description="View or update your player profile")
+async def player(interaction: discord.Interaction, game: str = None, bio: str = None, member: discord.Member = None):
+    target = member or interaction.user
+    db("INSERT OR IGNORE INTO profiles(guild,user) VALUES(?,?)", (gid(interaction), target.id))
+    if target.id == interaction.user.id and (game is not None or bio is not None):
+        db("UPDATE profiles SET game=COALESCE(?,game),bio=COALESCE(?,bio) WHERE guild=? AND user=?",
+           (game[:60] if game else None, bio[:300] if bio else None, gid(interaction), target.id))
+    p = db("SELECT * FROM profiles WHERE guild=? AND user=?", (gid(interaction), target.id), True)[0]
+    ensure_stats(gid(interaction), target.id)
+    s = db("SELECT * FROM stats WHERE guild=? AND user=?", (gid(interaction), target.id), True)[0]
+    e = discord.Embed(title=f"🎮 {target.display_name}", color=0x965CFF)
+    e.add_field(name="Game", value=p["game"] or "Not set")
+    e.add_field(name="XP", value=str(s["xp"]))
+    e.add_field(name="Record", value=f"{s['wins']}W / {s['losses']}L")
+    e.add_field(name="Bio", value=p["bio"] or "No bio", inline=False)
+    await interaction.response.send_message(embed=e)
+
+
+@bot.tree.command(name="schedule", description="Publish a match or event")
 @app_commands.checks.has_permissions(manage_guild=True)
 async def schedule(interaction: discord.Interaction, event: str, when: str, opponent: str = "TBA"):
-    embed = discord.Embed(title="⚔️ Upcoming Match", color=0x38DDE5)
-    embed.add_field(name="Event", value=event, inline=False)
-    embed.add_field(name="When", value=when, inline=True)
-    embed.add_field(name="Opponent", value=opponent, inline=True)
-    await interaction.response.send_message(embed=embed)
+    db("INSERT INTO events(guild,title,when_text,opponent,kind) VALUES(?,?,?,?,?)", (gid(interaction), event[:100], when[:100], opponent[:100], "match"))
+    await interaction.response.send_message(f"⚔️ **{event}** · {when} · vs {opponent}")
 
-@bot.tree.command(name="suggest", description="Send a private suggestion to the Voltix team")
+
+@bot.tree.command(name="result", description="Record a result and award player stats")
+@app_commands.checks.has_permissions(manage_guild=True)
+async def result(interaction: discord.Interaction, event: str, score: str, outcome: str = "recorded", member: discord.Member = None):
+    db("INSERT INTO results(guild,event,score,outcome,created) VALUES(?,?,?,?,?)", (gid(interaction), event[:100], score[:80], outcome[:60], datetime.now(timezone.utc).isoformat()))
+    if member and outcome.lower() in ("win", "loss"):
+        ensure_stats(gid(interaction), member.id)
+        col = "wins" if outcome.lower() == "win" else "losses"
+        db(f"UPDATE stats SET {col}={col}+1,xp=xp+50 WHERE guild=? AND user=?", (gid(interaction), member.id))
+    await interaction.response.send_message(f"📊 Saved result: **{event}** — {score} ({outcome}).")
+
+
+@bot.tree.command(name="fortnite-update", description="Ask Voltix AI about a Fortnite patch")
+async def fortnite_update(interaction: discord.Interaction, topic: str = "latest Fortnite update"):
+    await interaction.response.defer(thinking=True)
+    answer = await ask_ai(f"Explain this Fortnite update topic: {topic}. If you cannot verify current patch details, say so.")
+    await interaction.followup.send(answer[:1900])
+
+
+@bot.tree.command(name="suggest", description="Send a suggestion to Voltix admins")
 async def suggest(interaction: discord.Interaction, idea: str):
-    await interaction.response.send_message("Your suggestion was received privately.", ephemeral=True)
-    print(f"Suggestion from {interaction.user}: {idea}")
+    db("INSERT INTO suggestions(guild,user,idea) VALUES(?,?,?)", (gid(interaction), interaction.user.id, idea[:1000]))
+    await interaction.response.send_message("✅ Suggestion saved. Thank you!", ephemeral=True)
 
-@bot.tree.command(name="admin", description="Timeout a member")
+
+@bot.tree.command(name="administrate", description="Timeout a member (moderators only)")
 @app_commands.checks.has_permissions(moderate_members=True)
-async def admin(interaction: discord.Interaction, member: discord.Member, minutes: app_commands.Range[int, 1, 10080], reason: str = "No reason provided"):
+async def administrate(interaction: discord.Interaction, member: discord.Member, minutes: app_commands.Range[int, 1, 10080], reason: str = "No reason provided"):
     if interaction.guild is None:
-        return await interaction.response.send_message("Use this command in a server.", ephemeral=True)
+        return await interaction.response.send_message("Use this in a server.", ephemeral=True)
     if member.top_role >= interaction.user.top_role and interaction.user != interaction.guild.owner:
-        return await interaction.response.send_message("You cannot moderate a member with an equal or higher role.", ephemeral=True)
+        return await interaction.response.send_message("You cannot moderate an equal or higher role.", ephemeral=True)
     bot_member = interaction.guild.get_member(bot.user.id)
     if bot_member is None or member.top_role >= bot_member.top_role:
-        return await interaction.response.send_message("Move the Voltix bot role above the target member's role.", ephemeral=True)
-    await member.timeout(timedelta(minutes=minutes), reason=reason)
-    await interaction.response.send_message(f"{member.mention} timed out for {minutes} minutes.")
+        return await interaction.response.send_message("Move the Voltix role above the target member.", ephemeral=True)
+    await member.timeout(timedelta(minutes=minutes), reason=reason[:400])
+    await interaction.response.send_message(f"🔨 {member.mention} timed out for {minutes} minutes.")
+
+
+@bot.tree.command(name="create", description="Create an event or tournament post")
+@app_commands.choices(kind=[app_commands.Choice(name="Event", value="event"), app_commands.Choice(name="Tournament", value="tournament")])
+@app_commands.checks.has_permissions(manage_guild=True)
+async def create(interaction: discord.Interaction, kind: app_commands.Choice[str], title: str, details: str, when: str = "TBA"):
+    if kind.value == "event":
+        db("INSERT INTO events(guild,title,when_text,opponent,kind) VALUES(?,?,?,?,?)", (gid(interaction), title[:100], when[:100], "Community", "event"))
+    else:
+        db("INSERT INTO tournaments(guild,name,game,date_text,details) VALUES(?,?,?,?,?)", (gid(interaction), title[:100], "General", when[:100], details[:500]))
+    await interaction.response.send_message(f"📣 **{title}**\n{details}\nWhen: {when}")
+
+
+@bot.tree.command(name="tournament", description="Create or list tournaments")
+@app_commands.choices(action=[app_commands.Choice(name="List", value="list"), app_commands.Choice(name="Create", value="create")])
+@app_commands.checks.has_permissions(manage_guild=True)
+async def tournament(interaction: discord.Interaction, action: app_commands.Choice[str], name: str = "Tournament", game: str = "General", date: str = "TBA", details: str = ""):
+    if action.value == "create":
+        db("INSERT INTO tournaments(guild,name,game,date_text,details) VALUES(?,?,?,?,?)", (gid(interaction), name[:100], game[:60], date[:100], details[:500]))
+        return await interaction.response.send_message(f"🏆 Created **{name}** · {game} · {date}")
+    rows = db("SELECT name,game,date_text FROM tournaments WHERE guild=? ORDER BY id DESC LIMIT 10", (gid(interaction),), True)
+    await interaction.response.send_message("\n".join(f"🏆 **{r['name']}** · {r['game']} · {r['date_text']}" for r in rows) or "No tournaments yet.")
+
+
+@bot.tree.command(name="leaderboard", description="Show the server XP leaderboard")
+async def leaderboard(interaction: discord.Interaction):
+    rows = db("SELECT user,xp,wins,losses FROM stats WHERE guild=? ORDER BY xp DESC LIMIT 10", (gid(interaction),), True)
+    await interaction.response.send_message("🏅 **Voltix Leaderboard**\n" + ("\n".join(f"{i+1}. <@{r['user']}> · {r['xp']} XP · {r['wins']}W/{r['losses']}L" for i,r in enumerate(rows)) or "No player stats yet."))
+
+
+@bot.tree.command(name="recruit", description="Post a recruitment listing")
+async def recruit(interaction: discord.Interaction, game: str, role: str, rank: str = "Any", details: str = ""):
+    db("INSERT INTO recruitment(guild,user,game,role,rank,details) VALUES(?,?,?,?,?,?)", (gid(interaction), interaction.user.id, game[:60], role[:60], rank[:60], details[:400]))
+    await interaction.response.send_message(f"📢 {interaction.user.mention} is recruiting · {game} · {role} · {rank}\n{details}")
+
+
+@bot.tree.command(name="teamfinder", description="Find players recruiting for a game")
+async def teamfinder(interaction: discord.Interaction, game: str = "Any"):
+    rows = db("SELECT user,game,role,rank,details FROM recruitment WHERE guild=? AND (lower(game)=lower(?) OR lower(?)='any') ORDER BY id DESC LIMIT 10", (gid(interaction), game, game), True)
+    await interaction.response.send_message("🔎 **Team Finder**\n" + ("\n\n".join(f"<@{r['user']}> · {r['game']} · {r['role']} · {r['rank']}\n{r['details']}" for r in rows) or "No matching listings."))
+
+
+@bot.tree.command(name="stats", description="View XP, coins and match record")
+async def stats(interaction: discord.Interaction, member: discord.Member = None):
+    target = member or interaction.user
+    ensure_stats(gid(interaction), target.id)
+    s = db("SELECT * FROM stats WHERE guild=? AND user=?", (gid(interaction), target.id), True)[0]
+    await interaction.response.send_message(f"📈 **{target.display_name}** · {s['xp']} XP · {s['coins']} coins · {s['wins']}W/{s['losses']}L")
+
+
+@bot.tree.command(name="achievements", description="View unlocked Voltix achievements")
+async def achievements(interaction: discord.Interaction):
+    ensure_stats(gid(interaction), interaction.user.id)
+    s = db("SELECT xp,wins FROM stats WHERE guild=? AND user=?", (gid(interaction), interaction.user.id), True)[0]
+    unlocked = []
+    for code, ok in [("100 XP Club", s["xp"] >= 100), ("First Victory", s["wins"] >= 1), ("Ten Wins", s["wins"] >= 10)]:
+        if ok:
+            db("INSERT OR IGNORE INTO achievements(guild,user,code) VALUES(?,?,?)", (gid(interaction), interaction.user.id, code))
+            unlocked.append(code)
+    await interaction.response.send_message("🏆 **Achievements**\n" + ("\n".join("• " + x for x in unlocked) if unlocked else "Earn XP and wins to unlock achievements."))
+
+
+@bot.tree.command(name="battlepass", description="View your Voltix season level")
+async def battlepass(interaction: discord.Interaction):
+    ensure_stats(gid(interaction), interaction.user.id)
+    xp = db("SELECT xp FROM stats WHERE guild=? AND user=?", (gid(interaction), interaction.user.id), True)[0]["xp"]
+    await interaction.response.send_message(f"⚡ **Community Season 1** · Level {xp//500+1} · {xp%500}/500 XP to next level.")
+
+
+@bot.tree.command(name="scrim", description="Create or list community scrims")
+@app_commands.choices(action=[app_commands.Choice(name="Create", value="create"), app_commands.Choice(name="List", value="list")])
+async def scrim(interaction: discord.Interaction, action: app_commands.Choice[str], game: str = "General", when: str = "TBA", slots: app_commands.Range[int, 2, 50] = 10, notes: str = ""):
+    if action.value == "create":
+        db("INSERT INTO scrims(guild,host,game,when_text,slots,notes) VALUES(?,?,?,?,?,?)", (gid(interaction), interaction.user.id, game[:60], when[:100], slots, notes[:300]))
+        return await interaction.response.send_message(f"🎯 Scrim created · {game} · {when} · {slots} slots.")
+    rows = db("SELECT host,game,when_text,slots,notes FROM scrims WHERE guild=? ORDER BY id DESC LIMIT 10", (gid(interaction),), True)
+    await interaction.response.send_message("🎯 **Scrims**\n" + ("\n\n".join(f"<@{r['host']}> · {r['game']} · {r['when_text']} · {r['slots']} slots\n{r['notes']}" for r in rows) or "No scrims listed."))
+
+
+@bot.tree.command(name="economy", description="Check balance or claim daily virtual coins")
+@app_commands.choices(action=[app_commands.Choice(name="Balance", value="balance"), app_commands.Choice(name="Daily reward", value="daily")])
+async def economy(interaction: discord.Interaction, action: app_commands.Choice[str]):
+    ensure_stats(gid(interaction), interaction.user.id)
+    if action.value == "daily":
+        db("UPDATE stats SET coins=coins+25,xp=xp+10 WHERE guild=? AND user=?", (gid(interaction), interaction.user.id))
+    s = db("SELECT coins,xp FROM stats WHERE guild=? AND user=?", (gid(interaction), interaction.user.id), True)[0]
+    await interaction.response.send_message(f"🪙 {s['coins']} coins · {s['xp']} XP" + (" · Daily reward +25 coins, +10 XP!" if action.value == "daily" else ""))
+
+
+@bot.tree.command(name="predict", description="Save a friendly prediction for virtual points")
+async def predict(interaction: discord.Interaction, match: str, pick: str):
+    db("INSERT INTO predictions(guild,user,match_text,pick) VALUES(?,?,?,?)", (gid(interaction), interaction.user.id, match[:100], pick[:100]))
+    await interaction.response.send_message(f"🔮 Prediction saved: **{match}** — **{pick}**. Virtual points only; no real-money betting.")
+
+
+@bot.tree.command(name="highlights", description="Submit or view community highlights")
+@app_commands.choices(action=[app_commands.Choice(name="Submit", value="submit"), app_commands.Choice(name="Latest", value="latest")])
+async def highlights(interaction: discord.Interaction, action: app_commands.Choice[str], title: str = "Community highlight", url: str = ""):
+    if action.value == "submit":
+        if not url.startswith(("https://", "http://")):
+            return await interaction.response.send_message("Please provide a valid link.", ephemeral=True)
+        db("INSERT INTO highlights(guild,user,title,url) VALUES(?,?,?,?)", (gid(interaction), interaction.user.id, title[:100], url[:500]))
+        return await interaction.response.send_message("✨ Highlight submitted!")
+    rows = db("SELECT user,title,url FROM highlights WHERE guild=? ORDER BY id DESC LIMIT 5", (gid(interaction),), True)
+    await interaction.response.send_message("✨ **Highlights**\n" + ("\n".join(f"<@{r['user']}> · **{r['title']}** · {r['url']}" for r in rows) or "No highlights yet."))
+
+
+@bot.tree.command(name="poll", description="Create a community poll")
+@app_commands.checks.has_permissions(manage_messages=True)
+async def poll(interaction: discord.Interaction, question: str, option_a: str, option_b: str, option_c: str = ""):
+    options = [option_a, option_b] + ([option_c] if option_c else [])
+    embed = discord.Embed(title="📊 Community Poll", description=question[:250], color=0x965CFF)
+    for emoji, option in zip(["🇦", "🇧", "🇨"], options):
+        embed.add_field(name=emoji, value=option[:200], inline=False)
+    await interaction.response.send_message(embed=embed)
+    msg = await interaction.original_response()
+    for emoji in ["🇦", "🇧", "🇨"][:len(options)]:
+        await msg.add_reaction(emoji)
+
+
+@bot.tree.command(name="strategy", description="Ask Voltix AI for a game strategy breakdown")
+async def strategy(interaction: discord.Interaction, game: str, situation: str):
+    await interaction.response.defer(thinking=True)
+    await interaction.followup.send((await ask_ai(f"Give practical strategy for {game}. Situation: {situation}"))[:1900])
+
+
+@bot.tree.command(name="tradingcard", description="Show a player's Voltix trading card")
+async def tradingcard(interaction: discord.Interaction, member: discord.Member = None):
+    target = member or interaction.user
+    ensure_stats(gid(interaction), target.id)
+    s = db("SELECT xp,wins,losses FROM stats WHERE guild=? AND user=?", (gid(interaction), target.id), True)[0]
+    e = discord.Embed(title=f"⚡ VOLTIX PLAYER CARD · {target.display_name}", color=0x965CFF)
+    e.set_thumbnail(url=target.display_avatar.url)
+    e.add_field(name="Level", value=str(s["xp"]//500+1))
+    e.add_field(name="XP", value=str(s["xp"]))
+    e.add_field(name="Record", value=f"{s['wins']}W / {s['losses']}L")
+    await interaction.response.send_message(embed=e)
+
+
+@bot.tree.command(name="remind", description="Save a reminder for admins")
+@app_commands.checks.has_permissions(manage_guild=True)
+async def remind(interaction: discord.Interaction, message: str, when: str):
+    db("INSERT INTO reminders(guild,message,when_text) VALUES(?,?,?)", (gid(interaction), message[:300], when[:100]))
+    await interaction.response.send_message(f"⏰ Reminder saved: {message} · {when}. Automatic delivery is not enabled yet.")
+
+
+@bot.tree.command(name="performance", description="Award XP for player performance")
+@app_commands.checks.has_permissions(manage_guild=True)
+async def performance(interaction: discord.Interaction, member: discord.Member, xp: app_commands.Range[int, 1, 1000], note: str = "Match performance"):
+    ensure_stats(gid(interaction), member.id)
+    db("UPDATE stats SET xp=xp+? WHERE guild=? AND user=?", (xp, gid(interaction), member.id))
+    await interaction.response.send_message(f"📈 Awarded {xp} XP to {member.mention}. {note[:150]}")
+
+
+@bot.tree.command(name="onboard", description="Welcome a member and show starter commands")
+async def onboard(interaction: discord.Interaction, member: discord.Member = None):
+    target = member or interaction.user
+    e = discord.Embed(title=f"⚡ Welcome to Voltix, {target.display_name}!", description="Get started:\n1. /player — set your profile\n2. /roster — join the team\n3. /teamfinder — find teammates\n4. /schedule — see events\n5. /ai — ask Voltix AI", color=0x38DDE5)
+    await interaction.response.send_message(content=target.mention, embed=e)
+
+
+@bot.tree.command(name="serverintel", description="Show a basic server intelligence snapshot")
+@app_commands.checks.has_permissions(manage_guild=True)
+async def serverintel(interaction: discord.Interaction):
+    g = interaction.guild
+    if g is None:
+        return await interaction.response.send_message("Use this in a server.", ephemeral=True)
+    e = discord.Embed(title=f"🧠 {g.name} · Server Intelligence", color=0x965CFF)
+    e.add_field(name="Members", value=str(g.member_count or "Unavailable"))
+    e.add_field(name="Channels", value=str(len(g.channels)))
+    e.add_field(name="Roles", value=str(len(g.roles)))
+    e.add_field(name="Created", value=discord.utils.format_dt(g.created_at, style="D"))
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
 
 @bot.tree.error
 async def command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
-    msg = "You do not have permission to use this command." if isinstance(error, app_commands.MissingPermissions) else "The command failed. Check the bot logs."
-    if interaction.response.is_done():
-        await interaction.followup.send(msg, ephemeral=True)
+    if isinstance(error, app_commands.MissingPermissions):
+        message = "You do not have permission to use this command."
     else:
-        await interaction.response.send_message(msg, ephemeral=True)
+        print(f"Command error: {error!r}")
+        message = "The command failed. Check the bot console."
+    if interaction.response.is_done():
+        await interaction.followup.send(message, ephemeral=True)
+    else:
+        await interaction.response.send_message(message, ephemeral=True)
+
 
 async def run():
     if not TOKEN:
-        raise RuntimeError("DISCORD_TOKEN is missing. Add it to your private host environment variables.")
+        raise RuntimeError("DISCORD_TOKEN is missing. Add it to your private .env file.")
+    init_db()
     async with bot:
         await bot.start(TOKEN)
+
 
 if __name__ == "__main__":
     asyncio.run(run())
