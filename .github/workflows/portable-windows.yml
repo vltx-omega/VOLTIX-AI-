@@ -1,0 +1,51 @@
+name: Build portable Windows bot
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  portable-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out Voltix
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Voltix dependencies into the build Python
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Assemble portable folder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pythonRoot = python -c "import sys; print(sys.prefix)"
+          New-Item -ItemType Directory -Force -Path "dist/Voltix" | Out-Null
+          Copy-Item -Path $pythonRoot -Destination "dist/Voltix/portable-python" -Recurse
+          $exclude = @(".git", ".github", ".venv", "__pycache__", "dist")
+          Get-ChildItem -Force | Where-Object { $exclude -notcontains $_.Name } | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination "dist/Voltix" -Recurse -Force
+          }
+          if (-not (Test-Path "dist/Voltix/portable-python/python.exe")) {
+            throw "Portable Python executable was not included."
+          }
+          Compress-Archive -Path "dist/Voltix/*" -DestinationPath "dist/voltix-portable-windows.zip" -Force
+
+      - name: Upload portable Voltix ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: voltix-portable-windows
+          path: dist/voltix-portable-windows.zip
+          if-no-files-found: error
+          retention-days: 30
