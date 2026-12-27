@@ -42,3 +42,6 @@ async def chat(body: ChatRequest):
         raise HTTPException(status_code=503, detail=str(exc))
     except Exception:
         raise HTTPException(status_code=502, detail="The AI provider could not complete this request.")
+
+from fastapi.staticfiles import StaticFiles
+app.mount('/', StaticFiles(directory='web', html=True), name='website')
