@@ -97,6 +97,17 @@ async def ask_ai(prompt, context="Voltix esports assistant", history=None):
         return "Voltix received an unexpected response from the AI provider. Please try again."
 
 
+async def conversational_reply(scope, prompt):
+    history = CHAT_HISTORY.get(scope, [])
+    answer = await ask_ai(prompt, history=history)
+    history.extend([
+        {"role": "user", "content": prompt},
+        {"role": "assistant", "content": answer}
+    ])
+    CHAT_HISTORY[scope] = history[-MAX_CHAT_TURNS * 2:]
+    return answer
+
+
 @bot.event
 async def on_message(message: discord.Message):
     if message.author.bot:
@@ -114,11 +125,8 @@ async def on_message(message: discord.Message):
     if not prompt:
         prompt = "Hey Voltix! Introduce yourself and ask how you can help."
     key = (message.guild.id if message.guild else 0, message.author.id)
-    history = CHAT_HISTORY.get(key, [])
     async with message.channel.typing():
-        answer = await ask_ai(prompt, history=history)
-    history.extend([{"role": "user", "content": prompt}, {"role": "assistant", "content": answer}])
-    CHAT_HISTORY[key] = history[-MAX_CHAT_TURNS * 2:]
+        answer = await conversational_reply(key, prompt)
     await message.reply(answer[:1900], mention_author=False)
     await bot.process_commands(message)
 
@@ -148,7 +156,8 @@ async def on_ready():
 @bot.tree.command(name="ai", description="Ask Voltix AI an esports or gaming question")
 async def ai(interaction: discord.Interaction, prompt: str):
     await interaction.response.defer(thinking=True)
-    await interaction.followup.send((await ask_ai(prompt))[:1900])
+    scope = (gid(interaction), interaction.user.id)
+    await interaction.followup.send((await conversational_reply(scope, prompt))[:1900])
 
 
 @bot.tree.command(name="roster", description="View the roster or add a player")
@@ -416,7 +425,8 @@ async def speak(interaction: discord.Interaction, prompt: str):
             "Join a voice channel first, then use /speak.", ephemeral=True
         )
     await interaction.response.defer(thinking=True)
-    answer = await ask_ai(prompt)
+    scope = (gid(interaction), interaction.user.id)
+    answer = await conversational_reply(scope, prompt)
     if answer.startswith("Voltix AI is not configured") or answer.startswith("Voltix AI could not") or answer.startswith("The AI "):
         return await interaction.followup.send(answer[:1900], ephemeral=True)
     spoken_text = answer[:1800]
@@ -424,6 +434,12 @@ async def speak(interaction: discord.Interaction, prompt: str):
     try:
         import edge_tts
         import tempfile
+        import shutil
+        if shutil.which("ffmpeg") is None:
+            return await interaction.followup.send(
+                "Voice playback needs FFmpeg installed and added to PATH on the computer running Voltix.",
+                ephemeral=True
+            )
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as audio_file:
             audio_path = audio_file.name
         tts = edge_tts.Communicate(spoken_text, voice="en-US-AriaNeural")
