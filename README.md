@@ -4,13 +4,15 @@ Voltix is a Discord bot for esports communities, with a persistent SQLite databa
 
 ## Add Voltix to your Discord server
 
-**[Install Voltix](https://discord.com/oauth2/authorize?client_id=1586617564975464511&scope=bot%20applications.commands&permissions=1099511712832)**
+**[Install Voltix](https://discord.com/oauth2/authorize?client_id=1586617564975464511&scope=bot%20applications.commands&permissions=1099514858560)**
 
-The link requests these bot permissions only: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, and Moderate Members (needed for /administrate). The person installing the bot must have permission to manage the server.
+The link requests these bot permissions only: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, and Moderate Members (needed for /administrate), Connect, and Speak (needed for /speak). The person installing the bot must have permission to manage the server.
 
 ## Commands included
 
 - AI and strategy: /ai, /strategy, /fortnite-update
+- Conversational chat: mention @Voltix in a server or DM Voltix for an AI reply (recent chat context is kept in memory while the bot runs).
+- Voice: /speak asks Voltix AI and plays its answer in your current voice channel; /leavevoice disconnects it.
 - Team and profiles: /roster, /player, /recruit, /teamfinder, /tradingcard
 - Match operations: /schedule, /result, /tournament, /scrim, /highlights
 - Community: /suggest, /poll, /onboard, /remind
@@ -62,10 +64,10 @@ I cannot sign in to your Developer Portal or change account settings on your beh
 3. Under Guild Install → Default Install Settings, add the `bot` and `applications.commands` scopes.
 4. Set the bot permissions to View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, and Moderate Members.
 5. Save changes. Use the install link above to add/re-authorize Voltix in your server.
-6. Under **Bot**, keep the bot token private. No privileged Gateway intents are required for the current slash-command implementation.
+6. Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent** so Voltix can answer when mentioned and in DMs. Keep the bot token private. Save changes.
 7. For `/administrate`, move the Voltix bot role above the members it should moderate.
 
-The code syncs its slash commands globally when the bot successfully starts. Discord can take a little while to display global commands. Commands such as /schedule, /result, /create, /tournament, /remind, /performance, and /serverintel require the person using them to have the relevant server-management permission. /poll requires Manage Messages from the person using it.
+The code syncs its slash commands to each server when the bot starts, then syncs globally. Discord can take a little while to display global commands. Commands such as /schedule, /result, /create, /tournament, /remind, /performance, and /serverintel require the person using them to have the relevant server-management permission. /poll requires Manage Messages from the person using it.
 
 ## Online status
 
