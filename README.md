@@ -1,33 +1,53 @@
-# Voltix — Esports Command Center
+# Voltix Bot — Esports Community Bot
 
-Voltix combines a Discord esports bot with a responsive web dashboard and an AI chat API.
+Voltix is a Discord bot for esports communities, with a persistent local SQLite database and optional Groq-powered AI.
 
-## Included in this repository
-- Responsive dark/purple/cyan landing page in `web/`
-- FastAPI AI endpoint: `POST /api/chat` and health check: `GET /api/health`
-- Discord bot commands: `/ai`, `/roster`, `/schedule`, `/suggest`, `/admin`
-- Environment-based secrets; no tokens or API keys belong in source control
+## Commands included
 
-## Run locally
-1. Install Python 3.10+.
-2. Run `python -m venv .venv` and activate it.
-3. Run `pip install -r requirements.txt`.
-4. Copy `.env.example` to `.env` and fill in secrets privately.
-5. Start the API: `uvicorn api:app --reload`.
-6. Serve the website from the same origin or configure a reverse proxy. The frontend calls `/api/chat`.
-7. Start the Discord bot separately: `python main.py`.
+- AI and strategy: /ai, /strategy, /fortnite-update
+- Team and profiles: /roster, /player, /recruit, /teamfinder, /tradingcard
+- Match operations: /schedule, /result, /tournament, /scrim, /highlights
+- Community: /suggest, /poll, /onboard, /remind
+- Progression: /stats, /leaderboard, /performance, /achievements, /battlepass, /economy, /predict
+- Moderation and server tools: /administrate, /serverintel, /create
 
-## Required secrets and AI settings
-- `DISCORD_TOKEN`: Discord bot token (for the separate bot process)
-- `AI_API_KEY`: API key from your chosen OpenAI-compatible provider. For Groq, paste your Groq key into this variable in the host dashboard.
-- `AI_BASE_URL`: For Groq, use `https://api.groq.com/openai/v1`.
-- `AI_MODEL`: For Groq, use a currently available model such as `openai/gpt-oss-20b`.
+Some features are functional starter implementations, not a complete commercial esports platform. Reminders are saved but are not automatically delivered; predictions use no real money; live Fortnite patch data is not guaranteed by the AI.
 
-Never paste secrets into chat, source files, commits, screenshots, or public GitHub issues. Set them only in the hosting provider's private Environment settings.
+## Run on Windows
 
-## Render deployment
-The included `render.yaml` deploys the website and AI API as one web service. It is configured for Groq's OpenAI-compatible endpoint. During setup, Render will ask for the secret `AI_API_KEY`; enter your Groq key there.
-The Discord bot is a separate Gateway process. Deploy it as a Background Worker with start command `python main.py`, and add `DISCORD_TOKEN` and `AI_API_KEY` as private environment variables to that worker. A continuously running Gateway worker requires paid compute on Render; the free web service is suitable for testing the website/API but can spin down when idle.
+1. Install Python 3.10 or newer.
+2. Download this repository using GitHub's Code → Download ZIP, then extract it.
+3. Open the extracted folder in File Explorer.
+4. Copy .env.example and rename the copy to .env.
+5. Open .env in Notepad and fill in your Discord bot token and Groq API key privately.
+6. Open Command Prompt in this folder and run these commands one at a time:
 
-## Honest status
-This is a working starter release, not a finished enterprise platform. AI requires a valid provider key and may incur usage charges. Discord commands require a configured bot token, invited bot, and appropriate permissions. Hosting uptime depends on the selected host; free tiers can sleep or impose limits. Features such as persistent roster management, tournaments, analytics, battle pass, economy, and advanced moderation remain roadmap work.
+   py -m venv .venv
+   .venv\Scripts\activate
+   py -m pip install -r requirements.txt
+   py main.py
+
+7. Keep the terminal window open while you want the bot online. Close it or press Ctrl+C to stop the bot.
+
+## Environment variables
+
+- DISCORD_TOKEN: Discord bot token. Never share it.
+- GROQ_API_KEY: Groq API key. Never share it.
+- AI_BASE_URL: defaults to https://api.groq.com/openai/v1.
+- AI_MODEL: defaults to openai/gpt-oss-20b; change it if Groq no longer offers that model to your account.
+- DATABASE_PATH: optional SQLite path; defaults to voltix.sqlite3.
+
+The bot also accepts AI_API_KEY as a compatibility fallback. Do not commit .env; it is ignored by Git.
+
+## Discord Developer Portal setup
+
+- In Installation / OAuth2, invite the application with the bot and applications.commands scopes.
+- Grant only the permissions it needs: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, and Moderate Members if you want /administrate.
+- In Bot settings, make sure the bot token is current. If a token was ever shared publicly, reset it.
+- Put the token only in your local .env file.
+- After the first successful login, the bot syncs its slash commands globally. Discord may take a short time to display newly synced commands.
+- For /administrate, move the Voltix bot role above the members it should moderate.
+
+## Important
+
+This bot does not run just because it exists in the Developer Portal or GitHub. Start python main.py on your PC to connect it to Discord. It will be online only while the process is running and your PC has internet access. The SQLite database is stored locally in the project folder.
