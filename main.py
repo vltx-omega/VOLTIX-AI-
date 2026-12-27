@@ -30,7 +30,7 @@ def init_db():
     statements = [
         "CREATE TABLE IF NOT EXISTS roster(guild INTEGER,user INTEGER,game TEXT,role TEXT,PRIMARY KEY(guild,user))",
         "CREATE TABLE IF NOT EXISTS profiles(guild INTEGER,user INTEGER,game TEXT DEFAULT '',bio TEXT DEFAULT '',PRIMARY KEY(guild,user))",
-        "CREATE TABLE IF NOT EXISTS stats(guild INTEGER,user INTEGER,xp INTEGER DEFAULT 0,coins INTEGER DEFAULT 100,wins INTEGER DEFAULT 0,losses INTEGER DEFAULT 0,PRIMARY KEY(guild,user))",
+        "CREATE TABLE IF NOT EXISTS stats(guild INTEGER,user INTEGER,xp INTEGER DEFAULT 0,coins INTEGER DEFAULT 100,wins INTEGER DEFAULT 0,losses INTEGER DEFAULT 0,daily_claim TEXT DEFAULT '',PRIMARY KEY(guild,user))",
         "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,guild INTEGER,title TEXT,when_text TEXT,opponent TEXT,kind TEXT)",
         "CREATE TABLE IF NOT EXISTS results(id INTEGER PRIMARY KEY,guild INTEGER,event TEXT,score TEXT,outcome TEXT,created TEXT)",
         "CREATE TABLE IF NOT EXISTS suggestions(id INTEGER PRIMARY KEY,guild INTEGER,user INTEGER,idea TEXT)",
@@ -237,10 +237,20 @@ async def scrim(interaction: discord.Interaction, action: app_commands.Choice[st
 @app_commands.choices(action=[app_commands.Choice(name="Balance", value="balance"), app_commands.Choice(name="Daily reward", value="daily")])
 async def economy(interaction: discord.Interaction, action: app_commands.Choice[str]):
     ensure_stats(gid(interaction), interaction.user.id)
+    claimed = False
     if action.value == "daily":
-        db("UPDATE stats SET coins=coins+25,xp=xp+10 WHERE guild=? AND user=?", (gid(interaction), interaction.user.id))
+        row = db("SELECT daily_claim FROM stats WHERE guild=? AND user=?", (gid(interaction), interaction.user.id), True)[0]
+        now = datetime.now(timezone.utc)
+        last = datetime.fromisoformat(row["daily_claim"]) if row["daily_claim"] else None
+        if last is not None and now - last < timedelta(hours=24):
+            remaining = timedelta(hours=24) - (now - last)
+            hours = int(remaining.total_seconds() // 3600)
+            minutes = int((remaining.total_seconds() % 3600) // 60)
+            return await interaction.response.send_message(f"⏳ You already claimed your daily reward. Try again in {hours}h {minutes}m.", ephemeral=True)
+        db("UPDATE stats SET coins=coins+25,xp=xp+10,daily_claim=? WHERE guild=? AND user=?", (now.isoformat(), gid(interaction), interaction.user.id))
+        claimed = True
     s = db("SELECT coins,xp FROM stats WHERE guild=? AND user=?", (gid(interaction), interaction.user.id), True)[0]
-    await interaction.response.send_message(f"🪙 {s['coins']} coins · {s['xp']} XP" + (" · Daily reward +25 coins, +10 XP!" if action.value == "daily" else ""))
+    await interaction.response.send_message(f"🪙 {s['coins']} coins · {s['xp']} XP" + (" · Daily reward +25 coins, +10 XP!" if claimed else ""))
 
 
 @bot.tree.command(name="predict", description="Save a friendly prediction for virtual points")
