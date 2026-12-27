@@ -73,8 +73,23 @@ async def ask_ai(prompt, context="Voltix esports assistant"):
 @bot.event
 async def on_ready():
     init_db()
-    synced = await bot.tree.sync()
-    print(f"Voltix online as {bot.user}; synced {len(synced)} slash commands.")
+    # Publish commands to each server immediately. Global command registration
+    # can take time to propagate, so guild sync makes them appear right away.
+    total = 0
+    for guild in bot.guilds:
+        try:
+            bot.tree.copy_global_to(guild=discord.Object(id=guild.id))
+            synced = await bot.tree.sync(guild=discord.Object(id=guild.id))
+            total += len(synced)
+            print(f"Synced {len(synced)} commands to {guild.name} ({guild.id}).")
+        except Exception as exc:
+            print(f"Could not sync commands to {guild.id}: {exc!r}")
+    try:
+        global_synced = await bot.tree.sync()
+        print(f"Global command sync: {len(global_synced)} commands.")
+    except Exception as exc:
+        print(f"Global command sync failed: {exc!r}")
+    print(f"Voltix online as {bot.user}; synced {total} guild commands across {len(bot.guilds)} servers.")
 
 
 @bot.tree.command(name="ai", description="Ask Voltix AI an esports or gaming question")
