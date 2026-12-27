@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: voltix-ai-api
+    name: voltix-web-ai
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
@@ -13,13 +13,4 @@ services:
       - key: AI_MODEL
         value: gpt-4o-mini
       - key: ALLOWED_ORIGINS
-        value: https://vltx-omega.github.io
-  - type: worker
-    name: voltix-discord-bot
-    runtime: python
-    plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: python main.py
-    envVars:
-      - key: DISCORD_TOKEN
-        sync: false
+        value: "*"
