@@ -24,7 +24,7 @@ Voltix combines a Discord esports bot with a responsive web dashboard and an AI 
 Optional: `AI_BASE_URL`, `AI_MODEL`, `ALLOWED_ORIGINS`, `DATABASE_PATH`.
 
 ## Website deployment
-The `web/` folder is a static site. For the chat to work, deploy the FastAPI service and route `/api/*` to it on the same origin (or update the frontend API URL and CORS allowlist). GitHub Pages can host the static site, but it cannot run the Python API or Discord bot.
+The FastAPI service also serves the static website from `web/`, so one web deployment hosts both the page and `/api/*`. The included `render.yaml` is a deployment blueprint; availability and free-tier limits are controlled by the host. The Discord bot is a separate process and must be run on a host that supports a persistent worker, or started locally with `python main.py`.
 
 ## Honest status
 This is a working starter release, not a finished enterprise platform. AI requires a valid provider key and may incur usage charges. Discord commands require a configured bot token, invited bot, and appropriate permissions. Hosting uptime depends on the selected host; free tiers can sleep or impose limits. Features such as persistent roster management, tournaments, analytics, battle pass, economy, and advanced moderation remain roadmap work.
