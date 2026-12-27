@@ -14,7 +14,11 @@ DB_PATH = os.getenv("DATABASE_PATH", "voltix.sqlite3")
 AI_KEY = (os.getenv("GROQ_API_KEY") or os.getenv("AI_API_KEY") or "").strip()
 AI_BASE = os.getenv("AI_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 AI_MODEL = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
-bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+intents = discord.Intents.default()
+intents.message_content = True
+bot = commands.Bot(command_prefix="!", intents=intents)
+CHAT_HISTORY = {}
+MAX_CHAT_TURNS = 8
 
 
 def db(sql, params=(), fetch=False):
@@ -54,20 +58,69 @@ def ensure_stats(guild, user):
     db("INSERT OR IGNORE INTO stats(guild,user) VALUES(?,?)", (guild, user))
 
 
-async def ask_ai(prompt, context="Voltix esports assistant"):
+async def ask_ai(prompt, context="Voltix esports assistant", history=None):
     if not AI_KEY:
         return "Voltix AI is not configured. Add GROQ_API_KEY privately to your .env file."
     import httpx
-    payload = {"model": AI_MODEL, "messages": [
-        {"role": "system", "content": "You are Voltix AI, an esports and gaming assistant. Be concise, safe, and honest. Never invent live data. " + context},
-        {"role": "user", "content": prompt}
-    ]}
-    async with httpx.AsyncClient(timeout=45) as client:
-        response = await client.post(AI_BASE + "/chat/completions",
-            headers={"Authorization": "Bearer " + AI_KEY}, json=payload)
+    messages = [
+        {"role": "system", "content": "You are Voltix AI, the friendly AI assistant for Voltix. Chat naturally, remember the recent conversation supplied below, help with gaming and general questions, and be concise, safe, and honest. Never invent live data. " + context}
+    ]
+    if history:
+        messages.extend(history[-MAX_CHAT_TURNS * 2:])
+    messages.append({"role": "user", "content": prompt})
+    payload = {"model": AI_MODEL, "messages": messages}
+    try:
+        async with httpx.AsyncClient(timeout=45) as client:
+            response = await client.post(
+                AI_BASE + "/chat/completions",
+                headers={"Authorization": "Bearer " + AI_KEY},
+                json=payload
+            )
+        if response.status_code in (401, 403):
+            return "Voltix AI could not authenticate with the AI provider. Check the API key in your private environment settings."
+        if response.status_code == 404:
+            return f"The AI model '{AI_MODEL}' was not found. Check AI_MODEL in your private environment settings."
+        if response.status_code == 429:
+            return "The AI provider rate limit was reached. Please wait a moment and try again."
         if response.is_error:
-            return f"Groq returned HTTP {response.status_code}. Check the key and model settings."
-        return response.json()["choices"][0]["message"]["content"].strip()
+            return f"The AI provider returned HTTP {response.status_code}. Please check the API settings."
+        data = response.json()
+        answer = data.get("choices", [{}])[0].get("message", {}).get("content")
+        if not answer:
+            return "The AI provider returned an empty response. Please try again."
+        return answer.strip()
+    except httpx.TimeoutException:
+        return "Voltix AI took too long to respond. Please try again."
+    except httpx.RequestError:
+        return "Voltix could not reach the AI provider. Check the internet connection and try again."
+    except (ValueError, KeyError, IndexError, TypeError):
+        return "Voltix received an unexpected response from the AI provider. Please try again."
+
+
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot:
+        return
+    is_dm = message.guild is None
+    is_mentioned = bot.user is not None and bot.user in message.mentions
+    if not (is_dm or is_mentioned):
+        await bot.process_commands(message)
+        return
+
+    prompt = message.content
+    if bot.user is not None:
+        prompt = prompt.replace(f"<@{bot.user.id}>", "").replace(f"<@!{bot.user.id}>", "")
+    prompt = prompt.strip()
+    if not prompt:
+        prompt = "Hey Voltix! Introduce yourself and ask how you can help."
+    key = (message.guild.id if message.guild else 0, message.author.id)
+    history = CHAT_HISTORY.get(key, [])
+    async with message.channel.typing():
+        answer = await ask_ai(prompt, history=history)
+    history.extend([{"role": "user", "content": prompt}, {"role": "assistant", "content": answer}])
+    CHAT_HISTORY[key] = history[-MAX_CHAT_TURNS * 2:]
+    await message.reply(answer[:1900], mention_author=False)
+    await bot.process_commands(message)
 
 
 @bot.event
