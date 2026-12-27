@@ -1,6 +1,12 @@
 # Voltix Bot — Esports Community Bot
 
-Voltix is a Discord bot for esports communities, with a persistent local SQLite database and optional Groq-powered AI.
+Voltix is a Discord bot for esports communities, with a persistent SQLite database and optional Groq-powered AI.
+
+## Add Voltix to your Discord server
+
+**[Install Voltix](https://discord.com/oauth2/authorize?client_id=1586617564975464511&scope=bot%20applications.commands&permissions=1099511712832)**
+
+The link requests these bot permissions only: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, and Moderate Members (needed for /administrate). The person installing the bot must have permission to manage the server.
 
 ## Commands included
 
@@ -11,43 +17,56 @@ Voltix is a Discord bot for esports communities, with a persistent local SQLite 
 - Progression: /stats, /leaderboard, /performance, /achievements, /battlepass, /economy, /predict
 - Moderation and server tools: /administrate, /serverintel, /create
 
-Some features are functional starter implementations, not a complete commercial esports platform. Reminders are saved but are not automatically delivered; predictions use no real money; live Fortnite patch data is not guaranteed by the AI.
+These are starter implementations, not a complete commercial esports platform. Reminders are saved but not automatically delivered; predictions use virtual points only; live Fortnite patch data is not guaranteed by the AI.
+
+## Important: GitHub Secrets are not local .env
+
+If you chose **B** and added your keys under GitHub → Settings → Secrets and variables → Actions, that is a good place for workflows. However, GitHub Actions secrets are **not automatically available** to a bot running on your Windows computer. The local bot needs its own private `.env` file.
+
+Never put real keys in source files, commits, screenshots, or chat. Keep `.env` on your computer; it is excluded by `.gitignore`. If a key was ever committed to a public repository, revoke it and replace it.
 
 ## Run on Windows
 
 1. Install Python 3.10 or newer.
 2. Download this repository using GitHub's Code → Download ZIP, then extract it.
 3. Open the extracted folder in File Explorer.
-4. Copy .env.example and rename the copy to .env.
-5. Open .env in Notepad and fill in your Discord bot token and Groq API key privately.
-6. Open Command Prompt in this folder and run these commands one at a time:
+4. Double-click `START_VOLTIX.bat`.
+5. On first launch, enter your Discord token in the hidden prompt. Enter your Groq key in the next hidden prompt (or press Enter to skip AI). The prompts run locally; the keys are saved to your ignored `.env` file and are not printed.
+6. Keep the terminal window open while you want the bot online. Close it or press Ctrl+C to stop it.
 
-   py -m venv .venv
-   .venv\Scripts\activate
-   py -m pip install -r requirements.txt
-   py main.py
+If you prefer manual setup, copy `.env.example` to `.env`, fill in `DISCORD_TOKEN` and `GROQ_API_KEY`, then run:
 
-7. Keep the terminal window open while you want the bot online. Close it or press Ctrl+C to stop the bot.
+```bat
+py -m venv .venv
+.venv\Scripts\activate
+py -m pip install -r requirements.txt
+py main.py
+```
 
 ## Environment variables
 
-- DISCORD_TOKEN: Discord bot token. Never share it.
-- GROQ_API_KEY: Groq API key. Never share it.
-- AI_BASE_URL: defaults to https://api.groq.com/openai/v1.
-- AI_MODEL: defaults to openai/gpt-oss-20b; change it if Groq no longer offers that model to your account.
-- DATABASE_PATH: optional SQLite path; defaults to voltix.sqlite3.
+- `DISCORD_TOKEN`: Discord bot token. Never share it.
+- `GROQ_API_KEY`: Groq API key. Never share it. AI commands need this key.
+- `AI_BASE_URL`: defaults to `https://api.groq.com/openai/v1`.
+- `AI_MODEL`: defaults to `openai/gpt-oss-20b`; change it if that model is unavailable to your Groq account.
+- `DATABASE_PATH`: optional SQLite path; defaults to `voltix.sqlite3`.
 
-The bot also accepts AI_API_KEY as a compatibility fallback. Do not commit .env; it is ignored by Git.
+The bot also accepts `AI_API_KEY` as a compatibility fallback.
 
-## Discord Developer Portal setup
+## Discord Developer Portal settings
 
-- In Installation / OAuth2, invite the application with the bot and applications.commands scopes.
-- Grant only the permissions it needs: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, and Moderate Members if you want /administrate.
-- In Bot settings, make sure the bot token is current. If a token was ever shared publicly, reset it.
-- Put the token only in your local .env file.
-- After the first successful login, the bot syncs its slash commands globally. Discord may take a short time to display newly synced commands.
-- For /administrate, move the Voltix bot role above the members it should moderate.
+I cannot sign in to your Developer Portal or change account settings on your behalf. Set these once:
 
-## Important
+1. Open **Installation**.
+2. Enable **Guild Install**. Select **Discord Provided Link**.
+3. Under Guild Install → Default Install Settings, add the `bot` and `applications.commands` scopes.
+4. Set the bot permissions to View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, and Moderate Members.
+5. Save changes. Use the install link above to add/re-authorize Voltix in your server.
+6. Under **Bot**, keep the bot token private. No privileged Gateway intents are required for the current slash-command implementation.
+7. For `/administrate`, move the Voltix bot role above the members it should moderate.
 
-This bot does not run just because it exists in the Developer Portal or GitHub. Start python main.py on your PC to connect it to Discord. It will be online only while the process is running and your PC has internet access. The SQLite database is stored locally in the project folder.
+The code syncs its slash commands globally when the bot successfully starts. Discord can take a little while to display global commands. Commands such as /schedule, /result, /create, /tournament, /remind, /performance, and /serverintel require the person using them to have the relevant server-management permission. /poll requires Manage Messages from the person using it.
+
+## Online status
+
+GitHub stores the code; it does not keep the Discord bot process running. With the included Windows launcher, Voltix is online only while your computer is on, connected to the internet, and the terminal window remains open. GitHub Actions secrets alone do not host a persistent Discord bot.
