@@ -407,6 +407,70 @@ async def serverintel(interaction: discord.Interaction):
     await interaction.response.send_message(embed=e, ephemeral=True)
 
 
+@bot.tree.command(name="speak", description="Ask Voltix AI and hear its answer in your voice channel")
+async def speak(interaction: discord.Interaction, prompt: str):
+    member = interaction.user
+    voice_state = getattr(member, "voice", None)
+    if voice_state is None or voice_state.channel is None:
+        return await interaction.response.send_message(
+            "Join a voice channel first, then use /speak.", ephemeral=True
+        )
+    await interaction.response.defer(thinking=True)
+    answer = await ask_ai(prompt)
+    if answer.startswith("Voltix AI is not configured") or answer.startswith("Voltix AI could not") or answer.startswith("The AI "):
+        return await interaction.followup.send(answer[:1900], ephemeral=True)
+    spoken_text = answer[:1800]
+    audio_path = None
+    try:
+        import edge_tts
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as audio_file:
+            audio_path = audio_file.name
+        tts = edge_tts.Communicate(spoken_text, voice="en-US-AriaNeural")
+        await tts.save(audio_path)
+        voice_client = interaction.guild.voice_client if interaction.guild else None
+        if voice_client is None:
+            voice_client = await voice_state.channel.connect()
+        elif voice_client.channel != voice_state.channel:
+            await voice_client.move_to(voice_state.channel)
+        if voice_client.is_playing():
+            os.remove(audio_path)
+            return await interaction.followup.send(
+                "I'm already speaking. Try again in a moment.", ephemeral=True
+            )
+        def cleanup(error):
+            try:
+                if audio_path and os.path.exists(audio_path):
+                    os.remove(audio_path)
+            except OSError:
+                pass
+            if error:
+                print(f"Voltix voice playback error: {error!r}")
+        voice_client.play(discord.FFmpegPCMAudio(audio_path), after=cleanup)
+        await interaction.followup.send("🔊 **Voltix:** " + answer[:1700])
+    except Exception as exc:
+        if audio_path and os.path.exists(audio_path):
+            os.remove(audio_path)
+        print(f"Voltix TTS error: {exc!r}")
+        await interaction.followup.send(
+            "I couldn't start voice playback. Make sure FFmpeg is installed and the bot has Connect and Speak permissions.",
+            ephemeral=True
+        )
+
+
+@bot.tree.command(name="leavevoice", description="Disconnect Voltix from your voice channel")
+async def leavevoice(interaction: discord.Interaction):
+    voice_client = interaction.guild.voice_client if interaction.guild else None
+    if voice_client is None:
+        return await interaction.response.send_message("I'm not in a voice channel.", ephemeral=True)
+    if voice_client.channel != getattr(getattr(interaction.user, "voice", None), "channel", None):
+        return await interaction.response.send_message(
+            "Join my voice channel to disconnect me.", ephemeral=True
+        )
+    await voice_client.disconnect()
+    await interaction.response.send_message("👋 Voltix left the voice channel.")
+
+
 @bot.tree.error
 async def command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
     if isinstance(error, app_commands.MissingPermissions):
